@@ -4,6 +4,25 @@ import { enableMapSet } from 'immer'
 
 enableMapSet()
 
+// Node.js 25 added a native (but non-functional without --localstorage-file) localStorage global
+// that shadows jsdom's implementation. Replace it with a proper in-memory Storage polyfill so
+// that localStorage.setItem / getItem / removeItem / clear all work in tests.
+function createInMemoryStorage(): Storage {
+  let store: Record<string, string> = {}
+  return {
+    get length() { return Object.keys(store).length },
+    key(index: number) { return Object.keys(store)[index] ?? null },
+    getItem(key: string) { return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null },
+    setItem(key: string, value: string) { store[key] = String(value) },
+    removeItem(key: string) { delete store[key] },
+    clear() { store = {} },
+  } as Storage
+}
+
+// Override the non-functional Node.js 25 native localStorage/sessionStorage globals
+Object.defineProperty(globalThis, 'localStorage', { value: createInMemoryStorage(), writable: true, configurable: true })
+Object.defineProperty(globalThis, 'sessionStorage', { value: createInMemoryStorage(), writable: true, configurable: true })
+
 let errorSpy: ReturnType<typeof vi.spyOn> | null = null
 let consoleErrorCalls: Array<{ args: unknown[]; stack?: string }> = []
 let hasCapturedErrorStack = false

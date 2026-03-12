@@ -940,3 +940,95 @@ describe('Tab Switching Keyboard Shortcuts', () => {
     expect(store.getState().tabs.activeTabId).toBe('tab-1')
   })
 })
+
+describe('App Component - ?new=true external launcher', () => {
+  const originalLocation = window.location
+  const originalReplaceState = window.history.replaceState.bind(window.history)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.setItem('freshell.auth-token', 'test-token-abc123')
+    mockApiGet.mockResolvedValue({})
+    vi.spyOn(window.history, 'replaceState').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    cleanup()
+    window.history.replaceState = originalReplaceState
+    // Restore location search
+    Object.defineProperty(window, 'location', { value: originalLocation, writable: true })
+  })
+
+  function setSearch(search: string) {
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, search, href: `http://localhost/${search}` },
+      writable: true,
+    })
+  }
+
+  it('adds a new shell tab on mount when ?new=true is present, regardless of connection state', () => {
+    setSearch('?new=true')
+    // Start with disconnected connection — tab must be created without waiting for ready
+    const store = configureStore({
+      reducer: {
+        settings: settingsReducer,
+        tabs: tabsReducer,
+        connection: connectionReducer,
+        sessions: sessionsReducer,
+        panes: panesReducer,
+        idleWarnings: idleWarningsReducer,
+      },
+      middleware: (getDefault) => getDefault({ serializableCheck: { ignoredPaths: ['sessions.expandedProjects'] } }),
+      preloadedState: {
+        settings: { settings: defaultSettings, loaded: true, lastSavedAt: undefined },
+        tabs: { tabs: [{ id: 'tab-1', mode: 'shell' as const, createRequestId: 'tab-1', title: 'Tab 1', status: 'creating' as const, shell: 'system' as const, createdAt: 0 }], activeTabId: 'tab-1', renameRequestTabId: null },
+        sessions: { projects: [], expandedProjects: new Set<string>(), wsSnapshotReceived: false, isLoading: false, error: null },
+        connection: { status: 'disconnected' as const, lastError: undefined, platform: null, availableClis: {} },
+        panes: { layouts: {}, activePane: {}, paneTitles: {}, paneTitleSetByUser: {} },
+        idleWarnings: { warnings: {} },
+      },
+    })
+
+    renderApp(store)
+
+    expect(store.getState().tabs.tabs).toHaveLength(2)
+    expect(store.getState().tabs.tabs[1].mode).toBe('shell')
+  })
+
+  it('cleans ?new=true from the URL after creating the tab', () => {
+    setSearch('?new=true')
+    renderApp()
+
+    expect(window.history.replaceState).toHaveBeenCalledWith(
+      {},
+      '',
+      expect.not.stringContaining('new=true'),
+    )
+  })
+
+  it('does not add a tab when ?new=true is absent', () => {
+    setSearch('')
+    const store = createTestStore()
+    const initialCount = store.getState().tabs.tabs.length
+
+    renderApp(store)
+
+    expect(store.getState().tabs.tabs).toHaveLength(initialCount)
+  })
+
+  it('fires only once even if re-rendered', () => {
+    setSearch('?new=true')
+    const store = createTestStore()
+    const { rerender } = renderApp(store)
+
+    const countAfterFirstRender = store.getState().tabs.tabs.length
+
+    rerender(
+      <Provider store={store}>
+        <App />
+      </Provider>
+    )
+
+    expect(store.getState().tabs.tabs).toHaveLength(countAfterFirstRender)
+  })
+})

@@ -364,6 +364,21 @@ export default function App() {
     }
   }, [tabs.length, dispatch])
 
+  // Auto-create a new shell tab when opened from an external launcher (e.g. Priority Dashboard
+  // "Launch Session" button) via ?new=true URL param. Fires once on mount — does not wait for
+  // WS ready because WsClient queues terminal.create messages until the connection is ready.
+  const autoNewTabFiredRef = useRef(false)
+  useEffect(() => {
+    if (autoNewTabFiredRef.current) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('new') !== 'true') return
+    autoNewTabFiredRef.current = true
+    dispatch(addTab({ mode: 'shell' }))
+    const cleaned = new URL(window.location.href)
+    cleaned.searchParams.delete('new')
+    window.history.replaceState({}, '', cleaned.toString())
+  }, [dispatch])
+
   const content = (() => {
     if (view === 'sessions') return <HistoryView onOpenSession={() => setView('terminal')} />
     if (view === 'settings') return <SettingsView />
