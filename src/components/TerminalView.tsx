@@ -3,7 +3,7 @@ import { useAppDispatch, useAppSelector } from '@/store/hooks'
 import { updateTab, switchToNextTab, switchToPrevTab } from '@/store/tabsSlice'
 import { updatePaneContent, updatePaneTitle } from '@/store/panesSlice'
 import { updateSessionActivity } from '@/store/sessionActivitySlice'
-import { recordTurnComplete } from '@/store/turnCompletionSlice'
+import { recordTurnComplete, clearTabAttention, clearPaneAttention } from '@/store/turnCompletionSlice'
 import { getWsClient } from '@/lib/ws-client'
 import { getTerminalTheme } from '@/lib/terminal-themes'
 import { getResumeSessionIdFromRef } from '@/components/terminal-view-utils'
@@ -17,11 +17,13 @@ import {
 } from '@/lib/turn-complete-signal'
 import { ContextIds } from '@/components/context-menu/context-menu-constants'
 import { resolveTerminalFontFamily } from '@/lib/terminal-fonts'
+import { useChunkedAttach } from '@/components/terminal/useChunkedAttach'
 import { nanoid } from 'nanoid'
 import { cn } from '@/lib/utils'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import { Loader2 } from 'lucide-react'
+import { ConfirmModal } from '@/components/ui/confirm-modal'
 import type { PaneContent, TerminalPaneContent } from '@/store/paneTypes'
 import 'xterm/css/xterm.css'
 
@@ -43,10 +45,16 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
   const activeTabId = useAppSelector((s) => s.tabs.activeTabId)
   const activePaneId = useAppSelector((s) => s.panes.activePane[tabId])
   const settings = useAppSelector((s) => s.settings.settings)
+  const hasAttention = useAppSelector((s) => !!s.turnCompletion?.attentionByTab?.[tabId])
+  const hasAttentionRef = useRef(hasAttention)
+  const hasPaneAttention = useAppSelector((s) => !!s.turnCompletion?.attentionByPane?.[paneId])
+  const hasPaneAttentionRef = useRef(hasPaneAttention)
 
   // All hooks MUST be called before any conditional returns
   const ws = useMemo(() => getWsClient(), [])
   const [isAttaching, setIsAttaching] = useState(false)
+  const [pendingLinkUri, setPendingLinkUri] = useState<string | null>(null)
+  const setPendingLinkUriRef = useRef(setPendingLinkUri)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -58,6 +66,8 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
   const restoreRequestIdRef = useRef<string | null>(null)
   const restoreFlagRef = useRef(false)
   const turnCompleteSignalStateRef = useRef(createTurnCompleteSignalParserState())
+  const warnExternalLinksRef = useRef(settings.terminal.warnExternalLinks)
+  const attentionDismissRef = useRef(settings.panes?.attentionDismiss ?? 'click')
 
   // Extract terminal-specific fields (safe because we check kind later)
   const isTerminal = paneContent.kind === 'terminal'
@@ -81,6 +91,15 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
   useEffect(() => {
     hiddenRef.current = hidden
   }, [hidden])
+
+  useEffect(() => {
+    warnExternalLinksRef.current = settings.terminal.warnExternalLinks
+  }, [settings.terminal.warnExternalLinks])
+
+  // Sync during render (not in useEffect) so refs always have latest values
+  hasAttentionRef.current = hasAttention
+  hasPaneAttentionRef.current = hasPaneAttention
+  attentionDismissRef.current = settings.panes?.attentionDismiss ?? 'click'
 
   const shouldFocusActiveTerminal = !hidden && activeTabId === tabId && activePaneId === paneId
 
@@ -116,11 +135,53 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
     }))
   }, [dispatch, tabId, paneId]) // NO terminalContent dependency - uses ref
 
+  const sendWsMessage = useCallback((msg: { type: 'terminal.attach'; terminalId: string }) => {
+    ws.send(msg)
+  }, [ws])
+
+  const applyChunkedSnapshot = useCallback((snapshot: string) => {
+    const term = termRef.current
+    if (!term) return
+    try { term.clear() } catch { /* disposed */ }
+    if (snapshot) {
+      try { term.write(snapshot) } catch { /* disposed */ }
+    }
+  }, [])
+
+  const markChunkedRunning = useCallback(() => {
+    updateContent({ status: 'running' })
+  }, [updateContent])
+
+  const {
+    snapshotWarning,
+    handleChunkLifecycleMessage,
+    markSnapshotChunkedCreated,
+    bumpConnectionGeneration,
+    clearChunkedAttachState,
+  } = useChunkedAttach({
+    activeTerminalId: terminalContent?.terminalId,
+    activeTerminalIdRef: terminalIdRef,
+    setIsAttaching,
+    applySnapshot: applyChunkedSnapshot,
+    markRunning: markChunkedRunning,
+    wsSend: sendWsMessage,
+  })
+
   const sendInput = useCallback((data: string) => {
     const tid = terminalIdRef.current
     if (!tid) return
+    // In 'type' mode, clear attention when user sends input.
+    // In 'click' mode, attention is cleared by the notification hook on tab switch.
+    if (attentionDismissRef.current === 'type') {
+      if (hasAttentionRef.current) {
+        dispatch(clearTabAttention({ tabId }))
+      }
+      if (hasPaneAttentionRef.current) {
+        dispatch(clearPaneAttention({ paneId }))
+      }
+    }
     ws.send({ type: 'terminal.input', terminalId: tid, data })
-  }, [ws])
+  }, [dispatch, tabId, paneId, ws])
 
   // Init xterm once
   useEffect(() => {
@@ -143,6 +204,15 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
       lineHeight: settings.terminal.lineHeight,
       scrollback: settings.terminal.scrollback,
       theme: getTerminalTheme(settings.terminal.theme, settings.theme),
+      linkHandler: {
+        activate: (_event: MouseEvent, uri: string) => {
+          if (warnExternalLinksRef.current !== false) {
+            setPendingLinkUriRef.current(uri)
+          } else {
+            window.open(uri, '_blank', 'noopener,noreferrer')
+          }
+        },
+      },
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
@@ -188,11 +258,7 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
         if (resumeSessionId && currentContent?.mode && currentContent.mode !== 'shell') {
           if (now - lastSessionActivityAtRef.current >= SESSION_ACTIVITY_THROTTLE_MS) {
             lastSessionActivityAtRef.current = now
-            const provider =
-              currentContent.mode ||
-              currentTab.codingCliProvider ||
-              (currentTab.mode !== 'shell' ? currentTab.mode : undefined) ||
-              'claude'
+            const provider = currentContent.mode
             dispatch(updateSessionActivity({ sessionId: resumeSessionId, provider, lastInputAt: now }))
           }
         }
@@ -424,12 +490,16 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
         const tid = terminalIdRef.current
         const reqId = requestIdRef.current
 
+        if (handleChunkLifecycleMessage(msg)) {
+          return
+        }
+
         if (msg.type === 'terminal.output' && msg.terminalId === tid) {
           const raw = msg.data || ''
           const mode = contentRef.current?.mode || 'shell'
           const { cleaned, count } = extractTurnCompleteSignals(raw, mode, turnCompleteSignalStateRef.current)
 
-          if (count > 0) {
+          if (count > 0 && tid) {
             dispatch(recordTurnComplete({
               tabId,
               paneId: paneIdRef.current,
@@ -463,21 +533,30 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
           if (msg.effectiveResumeSessionId && msg.effectiveResumeSessionId !== contentRef.current?.resumeSessionId) {
             updateContent({ resumeSessionId: msg.effectiveResumeSessionId })
           }
-          if (msg.snapshot) {
-            try { term.clear(); term.write(msg.snapshot) } catch { /* disposed */ }
+          const isSnapshotChunked = msg.snapshotChunked === true
+          if (isSnapshotChunked) {
+            markSnapshotChunkedCreated()
+          } else {
+            try { term.clear() } catch { /* disposed */ }
+            if (msg.snapshot) {
+              try { term.write(msg.snapshot) } catch { /* disposed */ }
+            }
           }
           // Creator is already attached server-side for this terminal.
           // Avoid sending terminal.attach here: it can race with terminal.output and lead to
           // the later terminal.attached snapshot wiping already-rendered output.
           ws.send({ type: 'terminal.resize', terminalId: newId, cols: term.cols, rows: term.rows })
-          setIsAttaching(false)
+          if (!isSnapshotChunked) {
+            setIsAttaching(false)
+          }
         }
 
         if (msg.type === 'terminal.attached' && msg.terminalId === tid) {
           clearRateLimitRetry()
           setIsAttaching(false)
+          try { term.clear() } catch { /* disposed */ }
           if (msg.snapshot) {
-            try { term.clear(); term.write(msg.snapshot) } catch { /* disposed */ }
+            try { term.write(msg.snapshot) } catch { /* disposed */ }
           }
           updateContent({ status: 'running' })
         }
@@ -578,6 +657,7 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
       })
 
       unsubReconnect = ws.onReconnect(() => {
+        bumpConnectionGeneration()
         const tid = terminalIdRef.current
         if (tid) attach(tid)
       })
@@ -601,6 +681,7 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
       clearRateLimitRetry()
       unsub()
       unsubReconnect()
+      clearChunkedAttachState()
     }
   // Dependencies explanation:
   // - isTerminal: skip effect for non-terminal panes
@@ -619,7 +700,18 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
   // NOTE: tab is intentionally NOT in dependencies - we use tabRef to avoid re-attaching
   // when tab properties (like title) change
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isTerminal, paneId, terminalContent?.createRequestId, updateContent, ws, dispatch])
+  }, [
+    isTerminal,
+    paneId,
+    terminalContent?.createRequestId,
+    updateContent,
+    ws,
+    dispatch,
+    bumpConnectionGeneration,
+    clearChunkedAttachState,
+    handleChunkLifecycleMessage,
+    markSnapshotChunkedCreated,
+  ])
 
   // NOW we can do the conditional return - after all hooks
   if (!isTerminal || !terminalContent) {
@@ -646,6 +738,29 @@ export default function TerminalView({ tabId, paneId, paneContent, hidden }: Ter
           </div>
         </div>
       )}
+      {snapshotWarning && (
+        <div className="pointer-events-none absolute inset-x-2 bottom-2 rounded border border-amber-300 bg-amber-50/95 px-2 py-1 text-xs text-amber-900">
+          {snapshotWarning}
+        </div>
+      )}
+      <ConfirmModal
+        open={pendingLinkUri !== null}
+        title="Open external link?"
+        body={
+          <>
+            <p className="break-all font-mono text-xs bg-muted rounded px-2 py-1 mb-2">{pendingLinkUri}</p>
+            <p>Links from terminal output could be dangerous. Only open links you trust.</p>
+          </>
+        }
+        confirmLabel="Open link"
+        onConfirm={() => {
+          if (pendingLinkUri) {
+            window.open(pendingLinkUri, '_blank', 'noopener,noreferrer')
+          }
+          setPendingLinkUri(null)
+        }}
+        onCancel={() => setPendingLinkUri(null)}
+      />
     </div>
   )
 }

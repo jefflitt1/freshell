@@ -113,6 +113,281 @@ describe('codex-provider', () => {
     expect(events[0].reasoning).toBe('Reasoning here')
   })
 
+  it('parses nested token_count.info payload and keeps legacy token_count fallback', () => {
+    const nestedLine = JSON.stringify({
+      type: 'event_msg',
+      session_id: 'session-1',
+      payload: {
+        type: 'token_count',
+        info: {
+          last_token_usage: {
+            input_tokens: 120,
+            output_tokens: 30,
+            cached_input_tokens: 40,
+            total_tokens: 190,
+          },
+          total_token_usage: {
+            input_tokens: 30000,
+            output_tokens: 20000,
+            cached_input_tokens: 1200,
+            total_tokens: 51200,
+          },
+          model_context_window: 200000,
+        },
+      },
+    })
+
+    const legacyLine = JSON.stringify({
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        input: 5,
+        output: 6,
+        total: 11,
+      },
+    })
+
+    const nestedEvents = codexProvider.parseEvent(nestedLine)
+    const legacyEvents = codexProvider.parseEvent(legacyLine)
+
+    expect(nestedEvents).toHaveLength(1)
+    expect(nestedEvents[0]).toMatchObject({
+      type: 'token.usage',
+      tokens: { inputTokens: 120, outputTokens: 30, cachedTokens: 40 },
+      tokenUsage: { input: 120, output: 30, total: 190 },
+    })
+
+    expect(legacyEvents).toHaveLength(1)
+    expect(legacyEvents[0]).toMatchObject({
+      type: 'token.usage',
+      tokens: { inputTokens: 5, outputTokens: 6 },
+      tokenUsage: { input: 5, output: 6, total: 11 },
+    })
+  })
+
+  it('parses codex session metadata and uses current-context token usage (not cumulative totals)', () => {
+    const explicitLimit = 90000
+    const content = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: 'session-token-meta',
+          cwd: '/project/a',
+          git: { branch: 'main', dirty: true },
+        },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: {
+              input_tokens: 40200,
+              output_tokens: 600,
+              cached_input_tokens: 19944,
+              total_tokens: 70744,
+            },
+            total_token_usage: {
+              input_tokens: 67867071,
+              output_tokens: 249291,
+              cached_input_tokens: 63449600,
+              total_tokens: 68359470,
+            },
+            model_context_window: 200000,
+            model_auto_compact_token_limit: explicitLimit,
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseCodexSessionContent(content)
+
+    expect(meta.gitBranch).toBe('main')
+    expect(meta.isDirty).toBe(true)
+    expect(meta.tokenUsage).toEqual({
+      inputTokens: 40200,
+      outputTokens: 600,
+      cachedTokens: 19944,
+      totalTokens: 70744,
+      contextTokens: 70744,
+      modelContextWindow: 200000,
+      compactThresholdTokens: explicitLimit,
+      compactPercent: Math.round((70744 / explicitLimit) * 100),
+    })
+  })
+
+  it('does not double-count cached tokens when total_tokens is missing', () => {
+    const explicitLimit = 180000
+    const content = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: 'session-missing-total',
+          cwd: '/project/a',
+        },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: {
+              input_tokens: 100,
+              output_tokens: 20,
+              cached_input_tokens: 80,
+              // total_tokens intentionally omitted
+            },
+            model_context_window: 200000,
+            model_auto_compact_token_limit: explicitLimit,
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseCodexSessionContent(content)
+
+    expect(meta.tokenUsage).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      cachedTokens: 80,
+      totalTokens: 120,
+      contextTokens: 120,
+      modelContextWindow: 200000,
+      compactThresholdTokens: explicitLimit,
+      compactPercent: Math.round((120 / explicitLimit) * 100),
+    })
+  })
+
+  it('derives codex compact threshold from model_context_window when explicit limit is missing', () => {
+    const content = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: 'session-default-limit',
+          cwd: '/project/a',
+        },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: {
+              input_tokens: 80000,
+              output_tokens: 3284,
+              cached_input_tokens: 80000,
+              total_tokens: 163284,
+            },
+            model_context_window: 258400,
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseCodexSessionContent(content)
+    const derivedLimit = Math.round(258400 * (90 / 95))
+
+    expect(meta.tokenUsage).toEqual({
+      inputTokens: 80000,
+      outputTokens: 3284,
+      cachedTokens: 80000,
+      totalTokens: 163284,
+      contextTokens: 163284,
+      modelContextWindow: 258400,
+      compactThresholdTokens: derivedLimit,
+      compactPercent: Math.round((163284 / derivedLimit) * 100),
+    })
+  })
+
+  it('computes compact percent against the derived compact threshold', () => {
+    const contextWindow = 100000
+    const derivedLimit = Math.round(contextWindow * (90 / 95))
+    const points = [
+      { totalTokens: 23440, expectedCompactPercent: Math.round((23440 / derivedLimit) * 100) },
+      { totalTokens: 38400, expectedCompactPercent: Math.round((38400 / derivedLimit) * 100) },
+      { totalTokens: 56000, expectedCompactPercent: Math.round((56000 / derivedLimit) * 100) },
+    ]
+
+    for (const point of points) {
+      const content = [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: {
+            id: `session-derived-limit-${point.totalTokens}`,
+            cwd: '/project/a',
+          },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: {
+                input_tokens: point.totalTokens,
+                output_tokens: 0,
+                cached_input_tokens: 0,
+                total_tokens: point.totalTokens,
+              },
+              model_context_window: contextWindow,
+            },
+          },
+        }),
+      ].join('\n')
+
+      const meta = parseCodexSessionContent(content)
+      expect(meta.tokenUsage?.compactPercent).toBe(point.expectedCompactPercent)
+      expect(meta.tokenUsage?.compactThresholdTokens).toBe(derivedLimit)
+    }
+  })
+
+  it('prefers last_token_usage snapshot over cumulative total_usage_tokens when context window is missing', () => {
+    const content = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: 'session-cumulative',
+          cwd: '/project/a',
+        },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_usage_tokens: 83181483,
+            last_token_usage: {
+              input_tokens: 58073,
+              cached_input_tokens: 55552,
+              output_tokens: 624,
+              reasoning_output_tokens: 172,
+              total_tokens: 58697,
+            },
+            total_token_usage: {
+              input_tokens: 82880676,
+              cached_input_tokens: 77492992,
+              output_tokens: 300807,
+              reasoning_output_tokens: 163157,
+              total_tokens: 83181483,
+            },
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseCodexSessionContent(content)
+
+    expect(meta.tokenUsage).toEqual({
+      inputTokens: 58073,
+      outputTokens: 624,
+      cachedTokens: 55552,
+      totalTokens: 58697,
+      contextTokens: 58697,
+      modelContextWindow: undefined,
+      compactThresholdTokens: undefined,
+      compactPercent: undefined,
+    })
+  })
+
   it('builds stream args with model and sandbox', () => {
     const args = codexProvider.getStreamArgs({
       prompt: 'Hello',

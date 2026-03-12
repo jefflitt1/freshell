@@ -566,7 +566,7 @@ export default function SettingsView() {
           </SettingsSection>
 
           {/* Panes */}
-          <SettingsSection title="Panes" description="New pane behavior">
+          <SettingsSection title="Panes" description="Pane layout and behavior">
             <SettingsRow label="Default new pane">
               <select
                 aria-label="Default new pane"
@@ -585,12 +585,70 @@ export default function SettingsView() {
               </select>
             </SettingsRow>
 
+            <SettingsRow label="Snap distance">
+              <RangeSlider
+                value={settings.panes?.snapThreshold ?? 2}
+                min={0}
+                max={8}
+                step={1}
+                labelWidth="w-10"
+                format={(v) => v === 0 ? 'Off' : `${v}%`}
+                onChange={(v) => {
+                  dispatch(updateSettingsLocal({ panes: { snapThreshold: v } } as any))
+                  scheduleSave({ panes: { snapThreshold: v } })
+                }}
+              />
+            </SettingsRow>
+
             <SettingsRow label="Icons on tabs">
               <Toggle
                 checked={settings.panes?.iconsOnTabs ?? true}
                 onChange={(checked) => {
                   dispatch(updateSettingsLocal({ panes: { iconsOnTabs: checked } } as any))
                   scheduleSave({ panes: { iconsOnTabs: checked } })
+                }}
+              />
+            </SettingsRow>
+
+            <SettingsRow label="Tab completion indicator">
+              <SegmentedControl
+                value={settings.panes?.tabAttentionStyle ?? 'highlight'}
+                options={[
+                  { value: 'highlight', label: 'Highlight' },
+                  { value: 'pulse', label: 'Pulse' },
+                  { value: 'darken', label: 'Darken' },
+                  { value: 'none', label: 'None' },
+                ]}
+                onChange={(v: string) => {
+                  dispatch(updateSettingsLocal({ panes: { tabAttentionStyle: v } } as any))
+                  scheduleSave({ panes: { tabAttentionStyle: v } })
+                }}
+              />
+            </SettingsRow>
+
+            <SettingsRow label="Dismiss attention on">
+              <SegmentedControl
+                value={settings.panes?.attentionDismiss ?? 'click'}
+                options={[
+                  { value: 'click', label: 'Tab click' },
+                  { value: 'type', label: 'Typing' },
+                ]}
+                onChange={(v: string) => {
+                  dispatch(updateSettingsLocal({ panes: { attentionDismiss: v } } as any))
+                  scheduleSave({ panes: { attentionDismiss: v } })
+                }}
+              />
+            </SettingsRow>
+          </SettingsSection>
+
+          {/* Notifications */}
+          <SettingsSection title="Notifications" description="Sound and alert preferences">
+            <SettingsRow label="Sound on completion">
+              <Toggle
+                checked={settings.notifications?.soundEnabled ?? true}
+                onChange={(checked) => {
+                  dispatch(updateSettingsLocal({ notifications: { soundEnabled: checked } } as any))
+                  scheduleSave({ notifications: { soundEnabled: checked } })
                 }}
               />
             </SettingsRow>
@@ -672,6 +730,16 @@ export default function SettingsView() {
                 onChange={(checked) => {
                   dispatch(updateSettingsLocal({ terminal: { cursorBlink: checked } } as any))
                   scheduleSave({ terminal: { cursorBlink: checked } })
+                }}
+              />
+            </SettingsRow>
+
+            <SettingsRow label="Warn on external links">
+              <Toggle
+                checked={settings.terminal.warnExternalLinks}
+                onChange={(checked) => {
+                  dispatch(updateSettingsLocal({ terminal: { warnExternalLinks: checked } } as any))
+                  scheduleSave({ terminal: { warnExternalLinks: checked } })
                 }}
               />
             </SettingsRow>

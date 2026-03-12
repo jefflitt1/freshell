@@ -1,6 +1,6 @@
-import fs from 'fs'
 import path from 'path'
 import fsp from 'fs/promises'
+import type { Stats } from 'fs'
 import chokidar from 'chokidar'
 import { logger } from '../logger.js'
 import { getPerfConfig, startPerfTimer } from '../perf-logger.js'
@@ -10,6 +10,7 @@ import { makeSessionKey, type CodingCliSession, type CodingCliProviderName, type
 
 const perfConfig = getPerfConfig()
 const REFRESH_YIELD_EVERY = 200
+const SESSION_SNIPPET_BYTES = 256 * 1024
 
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 const IS_WINDOWS = process.platform === 'win32'
@@ -43,14 +44,39 @@ function applyOverride(session: CodingCliSession, ov: SessionOverride | undefine
 
 async function readSessionSnippet(filePath: string): Promise<string> {
   try {
-    const stream = fs.createReadStream(filePath, { encoding: 'utf-8', highWaterMark: 256 * 1024 })
-    let data = ''
-    for await (const chunk of stream) {
-      data += chunk
-      if (data.length >= 256 * 1024) break
+    const stat = await fsp.stat(filePath)
+    if (stat.size <= SESSION_SNIPPET_BYTES) {
+      return await fsp.readFile(filePath, 'utf-8')
     }
-    stream.close()
-    return data
+
+    const headBytes = Math.floor(SESSION_SNIPPET_BYTES / 2)
+    const tailBytes = SESSION_SNIPPET_BYTES - headBytes
+    const fd = await fsp.open(filePath, 'r')
+
+    try {
+      const headBuffer = Buffer.alloc(headBytes)
+      const tailBuffer = Buffer.alloc(tailBytes)
+      const [headRead, tailRead] = await Promise.all([
+        fd.read(headBuffer, 0, headBytes, 0),
+        fd.read(tailBuffer, 0, tailBytes, Math.max(0, stat.size - tailBytes)),
+      ])
+
+      const headRaw = headBuffer.subarray(0, headRead.bytesRead).toString('utf8')
+      const tailRaw = tailBuffer.subarray(0, tailRead.bytesRead).toString('utf8')
+
+      // Keep complete JSONL lines only: head drops trailing partial line,
+      // tail drops leading partial line.
+      const headNewline = headRaw.lastIndexOf('\n')
+      const tailNewline = tailRaw.indexOf('\n')
+      const head = headNewline >= 0 ? headRaw.slice(0, headNewline) : headRaw
+      const tail = tailNewline >= 0 ? tailRaw.slice(tailNewline + 1) : tailRaw
+
+      if (!head) return tail
+      if (!tail) return head
+      return `${head}\n${tail}`
+    } finally {
+      await fd.close()
+    }
   } catch {
     return ''
   }
@@ -62,6 +88,14 @@ type CachedSessionEntry = {
   size: number
   baseSession: CodingCliSession | null
 }
+
+export type SessionIndexerOptions = {
+  debounceMs?: number
+  throttleMs?: number
+}
+
+const DEFAULT_DEBOUNCE_MS = 2_000
+const DEFAULT_THROTTLE_MS = 5_000
 
 export class CodingCliSessionIndexer {
   private watcher: chokidar.FSWatcher | null = null
@@ -75,14 +109,20 @@ export class CodingCliSessionIndexer {
   private deletedFiles = new Set<string>()
   private needsFullScan = true
   private lastEnabledKey = ''
+  private lastRefreshAt = 0
+  private readonly debounceMs: number
+  private readonly throttleMs: number
 
-  constructor(private providers: CodingCliProvider[]) {}
+  constructor(private providers: CodingCliProvider[], options: SessionIndexerOptions = {}) {
+    this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS
+    this.throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS
+  }
 
   async start() {
     this.needsFullScan = true
     await this.refresh()
     const globs = this.providers.map((p) => p.getSessionGlob())
-    logger.info({ globs }, 'Starting coding CLI sessions watcher')
+    logger.info({ globs, debounceMs: this.debounceMs, throttleMs: this.throttleMs }, 'Starting coding CLI sessions watcher')
 
     this.watcher = chokidar.watch(globs, {
       ignoreInitial: true,
@@ -150,7 +190,7 @@ export class CodingCliSessionIndexer {
   }
 
   private async updateCacheEntry(provider: CodingCliProvider, filePath: string, cacheKey: string) {
-    let stat: fs.Stats
+    let stat: Stats
     try {
       stat = await fsp.stat(filePath)
     } catch {
@@ -167,7 +207,7 @@ export class CodingCliSessionIndexer {
     }
 
     const content = await readSessionSnippet(filePath)
-    const meta = provider.parseSessionFile(content, filePath)
+    const meta = await provider.parseSessionFile(content, filePath)
     if (!meta.cwd) {
       this.fileCache.set(cacheKey, {
         provider: provider.name,
@@ -190,6 +230,9 @@ export class CodingCliSessionIndexer {
       title: meta.title,
       summary: meta.summary,
       cwd: meta.cwd,
+      gitBranch: meta.gitBranch,
+      isDirty: meta.isDirty,
+      tokenUsage: meta.tokenUsage,
       sourceFile: filePath,
       isSubagent: isSubagentSession(filePath) || undefined,
       isNonInteractive: meta.isNonInteractive || undefined,
@@ -203,11 +246,25 @@ export class CodingCliSessionIndexer {
     })
   }
 
-  private scheduleRefresh() {
+  scheduleRefresh() {
     if (this.refreshTimer) clearTimeout(this.refreshTimer)
+    const elapsed = Date.now() - this.lastRefreshAt
+    const delay = Math.max(this.debounceMs, this.throttleMs - elapsed)
     this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null
+      // Re-check throttle at fire-time: an in-flight refresh may have completed
+      // since scheduling, updating lastRefreshAt. Without this, a timer scheduled
+      // during an in-flight refresh would fire too soon after it completes.
+      const fireElapsed = Date.now() - this.lastRefreshAt
+      if (this.throttleMs > 0 && fireElapsed < this.throttleMs) {
+        this.refreshTimer = setTimeout(() => {
+          this.refreshTimer = null
+          this.refresh().catch((err) => logger.warn({ err }, 'Refresh failed'))
+        }, this.throttleMs - fireElapsed)
+        return
+      }
       this.refresh().catch((err) => logger.warn({ err }, 'Refresh failed'))
-    }, 250)
+    }, delay)
   }
 
   async refresh() {
@@ -223,6 +280,7 @@ export class CodingCliSessionIndexer {
       } while (this.refreshQueued)
     } finally {
       this.refreshInFlight = false
+      this.lastRefreshAt = Date.now()
     }
   }
 

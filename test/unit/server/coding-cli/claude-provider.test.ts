@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import path from 'path'
 import os from 'os'
+import fsp from 'fs/promises'
 import { claudeProvider, parseSessionContent } from '../../../../server/coding-cli/providers/claude'
 import { getClaudeHome } from '../../../../server/claude-home'
 import { ClaudeSessionIndexer, applyOverride } from '../../../../server/claude-indexer'
@@ -44,6 +45,262 @@ describe('claudeProvider.getStreamArgs()', () => {
   it('omits --resume when resumeSessionId is invalid', () => {
     const args = claudeProvider.getStreamArgs({ prompt: 'hi', resumeSessionId: 'not-a-uuid' })
     expect(args).not.toContain('--resume')
+  })
+})
+
+describe('parseSessionContent() - token usage snapshots', () => {
+  const originalAutocompactOverride = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+
+  afterEach(() => {
+    if (originalAutocompactOverride === undefined) {
+      delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+    } else {
+      process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = originalAutocompactOverride
+    }
+  })
+
+  it('uses latest assistant usage snapshot with uuid -> message.id -> line-hash dedupe priority', () => {
+    const content = [
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-a',
+        message: {
+          role: 'assistant',
+          usage: {
+            input_tokens: 10,
+            output_tokens: 4,
+            cache_read_input_tokens: 5,
+            cache_creation_input_tokens: 0,
+          },
+        },
+      }),
+      // Duplicate by uuid (must be ignored)
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-a',
+        message: {
+          role: 'assistant',
+          usage: {
+            input_tokens: 99,
+            output_tokens: 99,
+            cache_read_input_tokens: 99,
+            cache_creation_input_tokens: 99,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'message-b',
+          role: 'assistant',
+          usage: {
+            input_tokens: 6,
+            output_tokens: 3,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 4,
+          },
+        },
+      }),
+      // Duplicate by message.id (must be ignored)
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'message-b',
+          role: 'assistant',
+          usage: {
+            input_tokens: 77,
+            output_tokens: 77,
+            cache_read_input_tokens: 77,
+            cache_creation_input_tokens: 77,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          usage: {
+            input_tokens: 4,
+            output_tokens: 2,
+            cache_read_input_tokens: 1,
+            cache_creation_input_tokens: 2,
+          },
+        },
+      }),
+      // Duplicate with no uuid/message.id (line hash fallback must dedupe)
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          usage: {
+            input_tokens: 4,
+            output_tokens: 2,
+            cache_read_input_tokens: 1,
+            cache_creation_input_tokens: 2,
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseSessionContent(content)
+
+    expect(meta.tokenUsage).toEqual({
+      inputTokens: 4,
+      outputTokens: 2,
+      cachedTokens: 3,
+      totalTokens: 9,
+      contextTokens: 9,
+      modelContextWindow: 200000,
+      compactThresholdTokens: 190000,
+      compactPercent: 0,
+    })
+  })
+
+  it('caps CLAUDE_AUTOCOMPACT_PCT_OVERRIDE above default threshold', () => {
+    process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '99'
+
+    const content = [
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-threshold',
+        message: {
+          role: 'assistant',
+          usage: {
+            input_tokens: 100000,
+            output_tokens: 90000,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseSessionContent(content)
+
+    expect(meta.tokenUsage?.compactThresholdTokens).toBe(190000)
+    expect(meta.tokenUsage?.compactPercent).toBe(100)
+  })
+
+  it('supports compact-threshold overrides sourced outside session JSON (e.g. debug logs)', () => {
+    const content = [
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-debug-threshold',
+        message: {
+          role: 'assistant',
+          usage: {
+            input_tokens: 1,
+            output_tokens: 8,
+            cache_read_input_tokens: 49961,
+            cache_creation_input_tokens: 4444,
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseSessionContent(content, { compactThresholdTokens: 167000 })
+    expect(meta.tokenUsage?.contextTokens).toBe(54414)
+    expect(meta.tokenUsage?.compactThresholdTokens).toBe(167000)
+    expect(meta.tokenUsage?.compactPercent).toBe(Math.round((54414 / 167000) * 100))
+  })
+
+  it('supports context-token overrides sourced outside session JSON (e.g. debug logs)', () => {
+    const content = [
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-debug-context',
+        message: {
+          role: 'assistant',
+          usage: {
+            input_tokens: 1,
+            output_tokens: 8,
+            cache_read_input_tokens: 49961,
+            cache_creation_input_tokens: 4444,
+          },
+        },
+      }),
+    ].join('\n')
+
+    const meta = parseSessionContent(content, {
+      compactThresholdTokens: 167000,
+      contextTokens: 55880,
+    })
+
+    expect(meta.tokenUsage?.inputTokens).toBe(1)
+    expect(meta.tokenUsage?.outputTokens).toBe(8)
+    expect(meta.tokenUsage?.cachedTokens).toBe(54405)
+    expect(meta.tokenUsage?.totalTokens).toBe(55880)
+    expect(meta.tokenUsage?.contextTokens).toBe(55880)
+    expect(meta.tokenUsage?.compactThresholdTokens).toBe(167000)
+    expect(meta.tokenUsage?.compactPercent).toBe(Math.round((55880 / 167000) * 100))
+  })
+
+  it('reads compact threshold from Claude debug logs when parsing session files', async () => {
+    const homeDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'freshell-claude-debug-'))
+    const sessionId = SESSION_A
+    const debugDir = path.join(homeDir, 'debug')
+    const debugFile = path.join(debugDir, `${sessionId}.txt`)
+    await fsp.mkdir(debugDir, { recursive: true })
+    await fsp.writeFile(
+      debugFile,
+      [
+        'autocompact: tokens=120000 threshold=160000 effectiveWindow=180000',
+        'autocompact: tokens=55880 threshold=167000 effectiveWindow=180000',
+      ].join('\n'),
+      'utf8',
+    )
+    // Ensure the last autocompact line can fall outside of the cheapest tail read.
+    // Claude debug logs are noisy and can grow large without additional autocompact entries.
+    await fsp.appendFile(debugFile, `\n${'x'.repeat(200_000)}`, 'utf8')
+
+    const originalHomeDir = (claudeProvider as any).homeDir
+    ;(claudeProvider as any).homeDir = homeDir
+    try {
+      const content = [
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'uuid-session-file-threshold',
+          message: {
+            role: 'assistant',
+            usage: {
+              input_tokens: 1,
+              output_tokens: 8,
+              cache_read_input_tokens: 49961,
+              cache_creation_input_tokens: 4444,
+            },
+          },
+        }),
+      ].join('\n')
+
+      const meta = await claudeProvider.parseSessionFile(
+        content,
+        path.join(homeDir, 'projects', 'project-a', `${sessionId}.jsonl`),
+      )
+
+      expect(meta.tokenUsage?.contextTokens).toBe(55880)
+      expect(meta.tokenUsage?.compactThresholdTokens).toBe(167000)
+      expect(meta.tokenUsage?.compactPercent).toBe(Math.round((55880 / 167000) * 100))
+
+      // Debug files are updated during an active session; ensure we re-read when they change
+      // so token counts don't freeze and drift.
+      await fsp.appendFile(
+        debugFile,
+        '\nautocompact: tokens=60000 threshold=170000 effectiveWindow=180000',
+        'utf8',
+      )
+
+      const refreshed = await claudeProvider.parseSessionFile(
+        content,
+        path.join(homeDir, 'projects', 'project-a', `${sessionId}.jsonl`),
+      )
+
+      expect(refreshed.tokenUsage?.contextTokens).toBe(60000)
+      expect(refreshed.tokenUsage?.compactThresholdTokens).toBe(170000)
+      expect(refreshed.tokenUsage?.compactPercent).toBe(Math.round((60000 / 170000) * 100))
+    } finally {
+      ;(claudeProvider as any).homeDir = originalHomeDir
+      await fsp.rm(homeDir, { recursive: true, force: true })
+    }
   })
 })
 

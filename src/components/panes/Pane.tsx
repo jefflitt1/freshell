@@ -11,10 +11,15 @@ interface PaneProps {
   isActive: boolean
   isOnlyPane: boolean
   title?: string
+  metaLabel?: string
+  metaTooltip?: string
+  needsAttention?: boolean
   status?: TerminalStatus
   content?: PaneContent
   onClose: () => void
   onFocus: () => void
+  onToggleZoom?: () => void
+  isZoomed?: boolean
   children: React.ReactNode
   isRenaming?: boolean
   renameValue?: string
@@ -28,12 +33,17 @@ export default function Pane({
   tabId,
   paneId,
   isActive,
-  isOnlyPane,
+  isOnlyPane: _isOnlyPane,
   title,
+  metaLabel,
+  metaTooltip,
+  needsAttention,
   status,
   content,
   onClose,
   onFocus,
+  onToggleZoom,
+  isZoomed,
   children,
   isRenaming,
   renameValue,
@@ -42,7 +52,7 @@ export default function Pane({
   onRenameKeyDown,
   onDoubleClickTitle,
 }: PaneProps) {
-  const showHeader = !isOnlyPane && title !== undefined
+  const showHeader = title !== undefined
 
   return (
     <div
@@ -62,14 +72,19 @@ export default function Pane({
         }
       }}
     >
-      {/* Pane header - shown when multiple panes and title available */}
+      {/* Pane header */}
       {showHeader && (
         <div data-context={ContextIds.Pane} data-tab-id={tabId} data-pane-id={paneId}>
           <PaneHeader
             title={title}
+            metaLabel={metaLabel}
+            metaTooltip={metaTooltip}
+            needsAttention={needsAttention}
             status={status || 'creating'}
             isActive={isActive}
             onClose={onClose}
+            onToggleZoom={onToggleZoom}
+            isZoomed={isZoomed}
             content={content!}
             isRenaming={isRenaming}
             renameValue={renameValue}
@@ -81,8 +96,8 @@ export default function Pane({
         </div>
       )}
 
-      {/* Fallback close button - shown when no header but multiple panes */}
-      {!isOnlyPane && !showHeader && (
+      {/* Fallback close button - shown when no header */}
+      {!showHeader && (
         <button
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {

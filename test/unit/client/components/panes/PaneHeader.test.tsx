@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import PaneHeader from '@/components/panes/PaneHeader'
+import { formatPaneRuntimeLabel, formatPaneRuntimeTooltip } from '@/lib/format-terminal-title-meta'
 
 vi.mock('lucide-react', () => ({
   X: ({ className }: { className?: string }) => (
@@ -8,6 +9,12 @@ vi.mock('lucide-react', () => ({
   ),
   Circle: ({ className }: { className?: string }) => (
     <svg data-testid="circle-icon" className={className} />
+  ),
+  Maximize2: ({ className }: { className?: string }) => (
+    <svg data-testid="maximize-icon" className={className} />
+  ),
+  Minimize2: ({ className }: { className?: string }) => (
+    <svg data-testid="minimize-icon" className={className} />
   ),
 }))
 
@@ -67,6 +74,116 @@ describe('PaneHeader', () => {
       )
 
       expect(screen.getByTitle('Close pane')).toBeInTheDocument()
+    })
+
+    it('renders right-aligned metadata text before action icons', () => {
+      render(
+        <PaneHeader
+          title="My Terminal"
+          metaLabel="freshell (main*)  25%"
+          metaTooltip={'Directory: /home/user/code/freshell\nbranch: main*\nTokens: 54,414/167,000(33% full)'}
+          status="running"
+          isActive={true}
+          onClose={vi.fn()}
+          onToggleZoom={vi.fn()}
+          content={makeTerminalContent('codex')}
+        />
+      )
+
+      expect(
+        screen.getByText((_, element) =>
+          element?.getAttribute('title') === 'Directory: /home/user/code/freshell\nbranch: main*\nTokens: 54,414/167,000(33% full)',
+        ),
+      ).toBeInTheDocument()
+      expect(screen.getByTitle('Maximize pane')).toBeInTheDocument()
+      expect(screen.getByTitle('Close pane')).toBeInTheDocument()
+    })
+  })
+
+  describe('formatPaneRuntimeLabel()', () => {
+    it('formats codex and claude metadata with identical spacing/output for equivalent inputs', () => {
+      const codex = formatPaneRuntimeLabel({
+        terminalId: 'term-1',
+        provider: 'codex',
+        checkoutRoot: '/home/user/freshell',
+        branch: 'main',
+        isDirty: true,
+        tokenUsage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedTokens: 0,
+          totalTokens: 15,
+          compactPercent: 25,
+        },
+        updatedAt: 1,
+      })
+
+      const claude = formatPaneRuntimeLabel({
+        terminalId: 'term-2',
+        provider: 'claude',
+        checkoutRoot: '/home/user/freshell',
+        branch: 'main',
+        isDirty: true,
+        tokenUsage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedTokens: 0,
+          totalTokens: 15,
+          compactPercent: 25,
+        },
+        updatedAt: 1,
+      })
+
+      expect(codex).toBe('freshell (main*)  25%')
+      expect(claude).toBe(codex)
+    })
+
+    it('omits percentage when compact-threshold usage is unavailable', () => {
+      const label = formatPaneRuntimeLabel({
+        terminalId: 'term-3',
+        provider: 'codex',
+        checkoutRoot: '/home/user/freshell',
+        branch: 'main',
+        isDirty: false,
+        tokenUsage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedTokens: 0,
+          totalTokens: 15,
+        },
+        updatedAt: 1,
+      })
+
+      expect(label).toBe('freshell (main)')
+    })
+  })
+
+  describe('formatPaneRuntimeTooltip()', () => {
+    it('formats detailed hover text with directory, branch, and tokens', () => {
+      const tooltip = formatPaneRuntimeTooltip({
+        terminalId: 'term-4',
+        provider: 'claude',
+        cwd: '/home/user/code/freshell/.worktrees/fix-token-percent-calc',
+        checkoutRoot: '/home/user/code/freshell/.worktrees/fix-token-percent-calc',
+        branch: 'fix/token-percent-calc',
+        isDirty: true,
+        tokenUsage: {
+          inputTokens: 1,
+          outputTokens: 8,
+          cachedTokens: 54405,
+          totalTokens: 54414,
+          contextTokens: 54414,
+          compactThresholdTokens: 167000,
+          compactPercent: 33,
+        },
+        updatedAt: 1,
+      })
+
+      expect(tooltip).toBe(
+        'Directory: /home/user/code/freshell/.worktrees/fix-token-percent-calc\n' +
+        'branch: fix/token-percent-calc*\n' +
+        'Tokens: 54,414/167,000(33% full)',
+      )
     })
   })
 
@@ -297,6 +414,99 @@ describe('PaneHeader', () => {
     })
   })
 
+  describe('zoom button', () => {
+    it('renders maximize button when not zoomed', () => {
+      render(
+        <PaneHeader
+          title="My Terminal"
+          status="running"
+          isActive={true}
+          onClose={vi.fn()}
+          content={makeTerminalContent()}
+          onToggleZoom={vi.fn()}
+          isZoomed={false}
+        />
+      )
+
+      const btn = screen.getByTitle('Maximize pane')
+      expect(btn).toBeInTheDocument()
+      expect(btn).toHaveAttribute('aria-label', 'Maximize pane')
+      expect(screen.getByTestId('maximize-icon')).toBeInTheDocument()
+    })
+
+    it('renders restore button when zoomed', () => {
+      render(
+        <PaneHeader
+          title="My Terminal"
+          status="running"
+          isActive={true}
+          onClose={vi.fn()}
+          content={makeTerminalContent()}
+          onToggleZoom={vi.fn()}
+          isZoomed={true}
+        />
+      )
+
+      const btn = screen.getByTitle('Restore pane')
+      expect(btn).toBeInTheDocument()
+      expect(btn).toHaveAttribute('aria-label', 'Restore pane')
+      expect(screen.getByTestId('minimize-icon')).toBeInTheDocument()
+    })
+
+    it('calls onToggleZoom when clicked', () => {
+      const onToggleZoom = vi.fn()
+      render(
+        <PaneHeader
+          title="My Terminal"
+          status="running"
+          isActive={true}
+          onClose={vi.fn()}
+          content={makeTerminalContent()}
+          onToggleZoom={onToggleZoom}
+          isZoomed={false}
+        />
+      )
+
+      fireEvent.click(screen.getByTitle('Maximize pane'))
+      expect(onToggleZoom).toHaveBeenCalledTimes(1)
+    })
+
+    it('allows mouseDown to propagate so parent can activate pane', () => {
+      const parentMouseDown = vi.fn()
+      render(
+        <div onMouseDown={parentMouseDown}>
+          <PaneHeader
+            title="My Terminal"
+            status="running"
+            isActive={true}
+            onClose={vi.fn()}
+            content={makeTerminalContent()}
+            onToggleZoom={vi.fn()}
+            isZoomed={false}
+          />
+        </div>
+      )
+
+      fireEvent.mouseDown(screen.getByTitle('Maximize pane'))
+      expect(parentMouseDown).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not render zoom button when onToggleZoom is not provided', () => {
+      render(
+        <PaneHeader
+          title="My Terminal"
+          status="running"
+          isActive={true}
+          onClose={vi.fn()}
+          content={makeTerminalContent()}
+        />
+      )
+
+      expect(screen.queryByTitle('Maximize pane')).not.toBeInTheDocument()
+      expect(screen.queryByTitle('Restore pane')).not.toBeInTheDocument()
+    })
+  })
+
   describe('styling', () => {
     it('applies active styling when active', () => {
       const { container } = render(
@@ -327,6 +537,60 @@ describe('PaneHeader', () => {
 
       const header = container.firstChild as HTMLElement
       expect(header.className).toContain('bg-muted/50')
+    })
+
+    it('applies emerald attention styling when needsAttention is true', () => {
+      const { container } = render(
+        <PaneHeader
+          title="My Terminal"
+          status="running"
+          isActive={false}
+          needsAttention={true}
+          onClose={vi.fn()}
+          content={makeTerminalContent()}
+        />
+      )
+
+      const header = container.firstChild as HTMLElement
+      expect(header.className).toContain('bg-emerald-50')
+      expect(header.className).toContain('border-l-emerald-500')
+      // Attention takes precedence: no active/inactive bg classes
+      expect(header.className).not.toContain('bg-muted/50')
+      expect(header.className).not.toContain('text-muted-foreground')
+    })
+
+    it('does not apply emerald styling when needsAttention is false', () => {
+      const { container } = render(
+        <PaneHeader
+          title="My Terminal"
+          status="running"
+          isActive={true}
+          needsAttention={false}
+          onClose={vi.fn()}
+          content={makeTerminalContent()}
+        />
+      )
+
+      const header = container.firstChild as HTMLElement
+      expect(header.className).not.toContain('bg-emerald-50')
+      expect(header.className).not.toContain('border-l-emerald-500')
+      expect(header.className).toContain('bg-muted')
+    })
+
+    it('does not apply emerald styling when needsAttention is undefined', () => {
+      const { container } = render(
+        <PaneHeader
+          title="My Terminal"
+          status="running"
+          isActive={true}
+          onClose={vi.fn()}
+          content={makeTerminalContent()}
+        />
+      )
+
+      const header = container.firstChild as HTMLElement
+      expect(header.className).not.toContain('bg-emerald-50')
+      expect(header.className).not.toContain('border-l-emerald-500')
     })
   })
 })

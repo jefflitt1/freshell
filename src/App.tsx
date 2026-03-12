@@ -35,6 +35,8 @@ import { ContextIds } from '@/components/context-menu/context-menu-constants'
 import { Wifi, WifiOff, Moon, Sun, Share2, X, Copy, Check, PanelLeftClose, PanelLeft } from 'lucide-react'
 import { updateSettingsLocal, markSaved } from '@/store/settingsSlice'
 import { clearIdleWarning, recordIdleWarning } from '@/store/idleWarningsSlice'
+import { setTerminalMetaSnapshot, upsertTerminalMeta, removeTerminalMeta } from '@/store/terminalMetaSlice'
+import { handleSdkMessage } from '@/lib/sdk-message-handler'
 
 const SIDEBAR_MIN_WIDTH = 200
 const SIDEBAR_MAX_WIDTH = 500
@@ -60,6 +62,7 @@ export default function App() {
   const [isMobile, setIsMobile] = useState(false)
   const mainContentRef = useRef<HTMLDivElement>(null)
   const userOpenedSidebarOnMobileRef = useRef(false)
+  const terminalMetaListRequestStartedAtRef = useRef(new Map<string, number>())
 
   // Keep this tab's Redux state in sync with persisted writes from other browser tabs.
   useEffect(() => {
@@ -239,6 +242,13 @@ export default function App() {
           dispatch(setError(undefined))
           dispatch(setStatus('ready'))
           dispatch(resetWsSnapshotReceived())
+          terminalMetaListRequestStartedAtRef.current.clear()
+          const requestId = `terminal-meta-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+          terminalMetaListRequestStartedAtRef.current.set(requestId, Date.now())
+          ws.send({
+            type: 'terminal.meta.list',
+            requestId,
+          })
         }
         if (msg.type === 'sessions.updated') {
           // Support chunked sessions for mobile browsers with limited WebSocket buffers
@@ -264,11 +274,38 @@ export default function App() {
         if (msg.type === 'settings.updated') {
           dispatch(setSettings(applyLocalTerminalFontFamily(msg.settings)))
         }
+        if (msg.type === 'terminal.meta.list.response') {
+          const requestId = typeof msg.requestId === 'string' ? msg.requestId : ''
+          const requestedAt = requestId
+            ? terminalMetaListRequestStartedAtRef.current.get(requestId)
+            : undefined
+          if (requestId) {
+            terminalMetaListRequestStartedAtRef.current.delete(requestId)
+          }
+          dispatch(setTerminalMetaSnapshot({
+            terminals: msg.terminals || [],
+            requestedAt,
+          }))
+        }
+        if (msg.type === 'terminal.meta.updated') {
+          const upsert = Array.isArray(msg.upsert) ? msg.upsert : []
+          if (upsert.length > 0) {
+            dispatch(upsertTerminalMeta(upsert))
+          }
+
+          const remove = Array.isArray(msg.remove) ? msg.remove : []
+          for (const terminalId of remove) {
+            dispatch(removeTerminalMeta(terminalId))
+          }
+        }
         if (msg.type === 'terminal.exit') {
           const terminalId = msg.terminalId
           const code = msg.exitCode
           if (import.meta.env.MODE === 'development') console.log('terminal exit', terminalId, code)
-          if (terminalId) dispatch(clearIdleWarning(terminalId))
+          if (terminalId) {
+            dispatch(clearIdleWarning(terminalId))
+            dispatch(removeTerminalMeta(terminalId))
+          }
         }
         if (msg.type === 'terminal.idle.warning') {
           if (!msg.terminalId) return
@@ -292,6 +329,9 @@ export default function App() {
         if (msg.type === 'perf.logging') {
           setClientPerfEnabled(!!msg.enabled, 'server')
         }
+
+        // SDK message handling (Claude Web pane)
+        handleSdkMessage(dispatch, msg, ws)
       })
 
       cleanup = () => {
@@ -386,7 +426,15 @@ export default function App() {
     return (
       <div className="flex flex-col h-full">
         <TabBar />
-        <div className="flex-1 min-h-0 relative bg-background">
+        <div
+          className="flex-1 min-h-0 relative bg-background"
+          data-testid="terminal-work-area"
+        >
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[3px] bg-background"
+            data-testid="terminal-work-area-connector"
+            aria-hidden="true"
+          />
           {tabs.map((t) => (
             <TabContent key={t.id} tabId={t.id} hidden={t.id !== activeTabId} />
           ))}

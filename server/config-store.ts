@@ -41,6 +41,7 @@ export type AppSettings = {
       | 'one-light'
       | 'solarized-light'
       | 'github-light'
+    warnExternalLinks: boolean
   }
   defaultCwd?: string
   logging: {
@@ -52,6 +53,9 @@ export type AppSettings = {
   }
   panes: {
     defaultNewPane: 'ask' | 'shell' | 'browser' | 'editor'
+    snapThreshold: number // 0-8, % of container's smallest dimension; 0 = off
+    tabAttentionStyle: 'highlight' | 'pulse' | 'darken' | 'none'
+    attentionDismiss: 'click' | 'type'
   }
   sidebar: {
     sortMode: 'recency' | 'activity' | 'project'
@@ -60,6 +64,9 @@ export type AppSettings = {
     showNoninteractiveSessions: boolean
     width: number
     collapsed: boolean
+  }
+  notifications: {
+    soundEnabled: boolean
   }
   codingCli: {
     enabledProviders: CodingCliProviderName[]
@@ -109,6 +116,7 @@ export const defaultSettings: AppSettings = {
     cursorBlink: true,
     scrollback: 5000,
     theme: 'auto',
+    warnExternalLinks: true,
   },
   defaultCwd: undefined,
   logging: {
@@ -118,8 +126,14 @@ export const defaultSettings: AppSettings = {
     autoKillIdleMinutes: 180,
     warnBeforeKillMinutes: 5,
   },
+  notifications: {
+    soundEnabled: true,
+  },
   panes: {
     defaultNewPane: 'ask',
+    snapThreshold: 2,
+    tabAttentionStyle: 'highlight',
+    attentionDismiss: 'click',
   },
   sidebar: {
     sortMode: 'activity',
@@ -287,6 +301,7 @@ function mergeSettings(base: AppSettings, patch: Partial<AppSettings>): AppSetti
     cursorBlink: terminalPatch.cursorBlink,
     scrollback: terminalPatch.scrollback,
     theme: terminalPatch.theme,
+    warnExternalLinks: terminalPatch.warnExternalLinks,
   }
   return {
     ...base,
@@ -299,6 +314,7 @@ function mergeSettings(base: AppSettings, patch: Partial<AppSettings>): AppSetti
     },
     logging: { ...baseLogging, ...(patch.logging || {}) },
     safety: { ...base.safety, ...(patch.safety || {}) },
+    notifications: { ...base.notifications, ...(patch.notifications || {}) },
     panes: { ...base.panes, ...(patch.panes || {}) },
     sidebar: { ...base.sidebar, ...(patch.sidebar || {}) },
     codingCli: {

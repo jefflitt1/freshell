@@ -1,5 +1,5 @@
 import { useRef, useEffect } from 'react'
-import { X } from 'lucide-react'
+import { X, Maximize2, Minimize2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { TerminalStatus } from '@/store/types'
 import type { PaneContent } from '@/store/paneTypes'
@@ -16,9 +16,14 @@ function statusClassName(status: TerminalStatus): string {
 
 interface PaneHeaderProps {
   title: string
+  metaLabel?: string
+  metaTooltip?: string
+  needsAttention?: boolean
   status: TerminalStatus
   isActive: boolean
   onClose: () => void
+  onToggleZoom?: () => void
+  isZoomed?: boolean
   content: PaneContent
   isRenaming?: boolean
   renameValue?: string
@@ -30,9 +35,14 @@ interface PaneHeaderProps {
 
 export default function PaneHeader({
   title,
+  metaLabel,
+  metaTooltip,
+  needsAttention,
   status,
   isActive,
   onClose,
+  onToggleZoom,
+  isZoomed,
   content,
   isRenaming,
   renameValue,
@@ -54,7 +64,9 @@ export default function PaneHeader({
     <div
       className={cn(
         'flex items-center gap-2 h-7 px-2 text-sm border-b border-border shrink-0',
-        isActive ? 'bg-muted' : 'bg-muted/50 text-muted-foreground'
+        needsAttention
+          ? 'bg-emerald-50 border-l-2 border-l-emerald-500 dark:bg-emerald-900/30'
+          : isActive ? 'bg-muted' : 'bg-muted/50 text-muted-foreground'
       )}
       onDoubleClick={isRenaming ? undefined : onDoubleClick}
       role="banner"
@@ -62,34 +74,61 @@ export default function PaneHeader({
     >
       <PaneIcon content={content} className={cn('h-3.5 w-3.5 shrink-0', statusClassName(status))} />
 
-      {isRenaming ? (
-        <input
-          ref={inputRef}
-          className="bg-transparent outline-none flex-1 min-w-0 text-sm"
-          value={renameValue ?? ''}
-          onChange={(e) => onRenameChange?.(e.target.value)}
-          onBlur={onRenameBlur}
-          onKeyDown={onRenameKeyDown}
-          onClick={(e) => e.stopPropagation()}
-          aria-label="Rename pane"
-        />
-      ) : (
-        <span className="flex-1 truncate" title={title}>
-          {title}
-        </span>
-      )}
+      <div className="min-w-0 flex-1">
+        {isRenaming ? (
+          <input
+            ref={inputRef}
+            className="bg-transparent outline-none w-full min-w-0 text-sm"
+            value={renameValue ?? ''}
+            onChange={(e) => onRenameChange?.(e.target.value)}
+            onBlur={onRenameBlur}
+            onKeyDown={onRenameKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            aria-label="Rename pane"
+          />
+        ) : (
+          <span className="block truncate" title={title}>
+            {title}
+          </span>
+        )}
+      </div>
 
-      <button
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation()
-          onClose()
-        }}
-        className="p-0.5 rounded opacity-60 hover:opacity-100 hover:bg-background/50 transition-opacity"
-        title="Close pane"
-      >
-        <X className="h-3 w-3" />
-      </button>
+      <div className="ml-auto flex items-center gap-2">
+        {metaLabel && (
+          <span
+            className="max-w-[18rem] truncate text-xs text-muted-foreground text-right"
+            title={metaTooltip || metaLabel}
+          >
+            {metaLabel}
+          </span>
+        )}
+
+        {onToggleZoom && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleZoom()
+            }}
+            className="p-0.5 rounded opacity-60 hover:opacity-100 transition-opacity"
+            title={isZoomed ? 'Restore pane' : 'Maximize pane'}
+            aria-label={isZoomed ? 'Restore pane' : 'Maximize pane'}
+          >
+            {isZoomed ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+          </button>
+        )}
+
+        <button
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onClose()
+          }}
+          className="p-0.5 rounded opacity-60 hover:opacity-100 hover:bg-background/50 transition-opacity"
+          title="Close pane"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      </div>
     </div>
   )
 }

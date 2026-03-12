@@ -804,7 +804,8 @@ describe('State Edge Cases', () => {
             lineHeight: 1.8,
             cursorBlink: false,
             scrollback: 100000,
-            theme: 'light',
+            theme: 'one-light',
+            warnExternalLinks: true,
           },
           defaultCwd: '/custom/path',
           safety: {
@@ -819,9 +820,15 @@ describe('State Edge Cases', () => {
             width: 400,
             collapsed: true,
           },
+          notifications: {
+            soundEnabled: false,
+          },
           panes: {
             defaultNewPane: 'shell',
+            snapThreshold: 3,
             iconsOnTabs: true,
+            tabAttentionStyle: 'highlight' as const,
+            attentionDismiss: 'click' as const,
           },
           codingCli: {
             enabledProviders: ['claude', 'codex'],

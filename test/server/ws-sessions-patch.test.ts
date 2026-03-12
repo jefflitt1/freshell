@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import http from 'http'
 import WebSocket from 'ws'
+import { SessionsSyncService } from '../../server/sessions-sync/service.js'
 
 const TEST_TIMEOUT_MS = 30_000
 vi.setConfig({ testTimeout: TEST_TIMEOUT_MS })
@@ -55,6 +56,7 @@ describe('ws sessions.patch broadcast', () => {
       new FakeRegistry() as any,
       undefined,
       undefined,
+      undefined,
       async () => ({
         projects: [{ projectPath: '/p1', sessions: [{ provider: 'claude', sessionId: 's1', projectPath: '/p1', updatedAt: 1 }] }],
       }),
@@ -91,5 +93,41 @@ describe('ws sessions.patch broadcast', () => {
     const msg = await patchPromise
     expect(msg.removeProjectPaths).toEqual(['/p1'])
     ws.terminate()
+  })
+
+  it('coalesces burst publishes with immediate-first behavior and trailing latest patch', async () => {
+    const patches: any[] = []
+    const fakeWs = {
+      broadcastSessionsPatch: (msg: any) => {
+        patches.push(msg)
+      },
+      broadcastSessionsUpdatedToLegacy: () => {},
+      broadcastSessionsUpdated: () => {},
+    }
+
+    vi.useFakeTimers()
+    const sessionsSync = new SessionsSyncService(fakeWs as any, { coalesceMs: 80 })
+    try {
+      sessionsSync.publish([{ projectPath: '/coalesc', sessions: [{ provider: 'claude', sessionId: 's1', projectPath: '/coalesc', updatedAt: 1 }] }])
+      sessionsSync.publish([{ projectPath: '/coalesc', sessions: [{ provider: 'claude', sessionId: 's1', projectPath: '/coalesc', updatedAt: 2 }] }])
+      sessionsSync.publish([{ projectPath: '/coalesc', sessions: [{ provider: 'claude', sessionId: 's1', projectPath: '/coalesc', updatedAt: 3 }] }])
+
+      // Immediate-first: first publish flushes right away.
+      expect(patches.length).toBe(1)
+
+      // Trailing edge: after the coalesce window, flush the latest publish only.
+      await vi.advanceTimersByTimeAsync(79)
+      expect(patches.length).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(patches.length).toBe(2)
+      expect(patches[1].upsertProjects[0].sessions[0].updatedAt).toBe(3)
+
+      await vi.advanceTimersByTimeAsync(160)
+      expect(patches.length).toBe(2)
+    } finally {
+      sessionsSync.shutdown()
+      vi.useRealTimers()
+    }
   })
 })

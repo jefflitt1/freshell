@@ -25,7 +25,7 @@ function makeProvider(files: string[]): CodingCliProvider {
     homeDir: '/tmp',
     getSessionGlob: () => path.join('/tmp', '*.jsonl'),
     listSessionFiles: async () => files,
-    parseSessionFile: (content: string) => {
+    parseSessionFile: async (content: string) => {
       const lines = content.split(/\r?\n/).filter(Boolean)
       let cwd: string | undefined
       let title: string | undefined
@@ -206,7 +206,7 @@ describe('CodingCliSessionIndexer', () => {
     const fileA = path.join(tempDir, 'session-a.jsonl')
     await fsp.writeFile(fileA, JSON.stringify({ cwd: '/project/a', title: 'Title A' }) + '\n')
 
-    const parseSessionFile = vi.fn().mockReturnValue({
+    const parseSessionFile = vi.fn().mockResolvedValue({
       cwd: '/project/a',
       title: 'Title A',
       messageCount: 1,
@@ -231,7 +231,7 @@ describe('CodingCliSessionIndexer', () => {
 
     const provider: CodingCliProvider = {
       ...makeProvider([fileA]),
-      parseSessionFile: () => ({
+      parseSessionFile: async () => ({
         cwd: '/project/a',
         title: 'Title A',
         sessionId: 'canonical-id',
@@ -245,6 +245,70 @@ describe('CodingCliSessionIndexer', () => {
 
     const sessionId = indexer.getProjects()[0]?.sessions[0]?.sessionId
     expect(sessionId).toBe('canonical-id')
+  })
+
+  it('propagates token and git metadata from ParsedSessionMeta into indexed sessions', async () => {
+    const fileA = path.join(tempDir, 'session-a.jsonl')
+    await fsp.writeFile(fileA, JSON.stringify({ cwd: '/project/a', title: 'Title A' }) + '\n')
+
+    const provider: CodingCliProvider = {
+      ...makeProvider([fileA]),
+      parseSessionFile: async () => ({
+        cwd: '/project/a',
+        title: 'Title A',
+        messageCount: 1,
+        gitBranch: 'main',
+        isDirty: true,
+        tokenUsage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          cachedTokens: 10,
+          totalTokens: 160,
+          contextTokens: 160,
+          compactThresholdTokens: 640,
+          compactPercent: 25,
+        },
+      }),
+    }
+
+    const indexer = new CodingCliSessionIndexer([provider])
+    await indexer.refresh()
+
+    const session = indexer.getProjects()[0]?.sessions[0]
+    expect(session?.gitBranch).toBe('main')
+    expect(session?.isDirty).toBe(true)
+    expect(session?.tokenUsage?.compactPercent).toBe(25)
+  })
+
+  it('reads both head and tail snippets for large session files', async () => {
+    const fileA = path.join(tempDir, 'session-large.jsonl')
+    const fillerLines = Array.from({ length: 600 }, (_, i) =>
+      JSON.stringify({ filler: `${i}-${'x'.repeat(600)}` }),
+    )
+    const content = [
+      JSON.stringify({ cwd: '/project/a', title: 'Head Title' }),
+      ...fillerLines,
+      JSON.stringify({ tailSentinel: 'tail-sentinel' }),
+    ].join('\n') + '\n'
+    await fsp.writeFile(fileA, content)
+
+    const parseSessionFile = vi.fn(async (snippet: string) => ({
+      cwd: snippet.includes('"cwd":"/project/a"') ? '/project/a' : undefined,
+      title: snippet.includes('tail-sentinel') ? 'Tail Title' : 'Head Title',
+      messageCount: snippet.split(/\r?\n/).filter(Boolean).length,
+    }))
+
+    const provider: CodingCliProvider = {
+      ...makeProvider([fileA]),
+      parseSessionFile,
+    }
+
+    const indexer = new CodingCliSessionIndexer([provider])
+    await indexer.refresh()
+
+    const session = indexer.getProjects()[0]?.sessions[0]
+    expect(session?.title).toBe('Tail Title')
+    expect(parseSessionFile).toHaveBeenCalledTimes(1)
   })
 
   it('applies legacy overrides when sessionId differs from filename', async () => {
@@ -269,7 +333,7 @@ describe('CodingCliSessionIndexer', () => {
 
     const provider: CodingCliProvider = {
       ...makeProvider([fileA]),
-      parseSessionFile: () => ({
+      parseSessionFile: async () => ({
         cwd: '/project/a',
         title: 'Title A',
         sessionId: canonicalId,
@@ -317,7 +381,7 @@ describe('CodingCliSessionIndexer', () => {
     const provider: CodingCliProvider = {
       ...makeProvider([fileA]),
       listSessionFiles,
-      parseSessionFile: vi.fn().mockReturnValue({
+      parseSessionFile: vi.fn().mockResolvedValue({
         cwd: '/project/a',
         title: 'Title A',
         messageCount: 1,
@@ -337,6 +401,151 @@ describe('CodingCliSessionIndexer', () => {
 
     expect(listSessionFiles).toHaveBeenCalledTimes(1)
     expect(vi.mocked(configStore.snapshot)).toHaveBeenCalledTimes(2)
+  })
+
+  describe('scheduleRefresh debounce and throttle', () => {
+    it('uses configurable debounce delay before triggering refresh', async () => {
+      vi.useFakeTimers()
+      try {
+        const fileA = path.join(tempDir, 'session-a.jsonl')
+        await fsp.writeFile(fileA, JSON.stringify({ cwd: '/project/a', title: 'Title A' }) + '\n')
+
+        const provider = makeProvider([fileA])
+        const snapshotMock = vi.mocked(configStore.snapshot)
+
+        const indexer = new CodingCliSessionIndexer([provider], { debounceMs: 500, throttleMs: 0 })
+        // Do initial refresh to populate cache
+        await indexer.refresh()
+        const callsAfterInitial = snapshotMock.mock.calls.length
+
+        // Trigger a scheduled refresh (simulates file watcher event)
+        indexer.scheduleRefresh()
+
+        // Advance past the old hardcoded debounce (250ms) but not our configured one (500ms)
+        await vi.advanceTimersByTimeAsync(300)
+        // Should NOT have refreshed yet — still within debounce window
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInitial)
+
+        // Advance past the 500ms debounce
+        await vi.advanceTimersByTimeAsync(250)
+        // NOW should have refreshed
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInitial + 1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('throttles scheduled refreshes to minimum interval after last refresh', async () => {
+      vi.useFakeTimers()
+      try {
+        const fileA = path.join(tempDir, 'session-a.jsonl')
+        await fsp.writeFile(fileA, JSON.stringify({ cwd: '/project/a', title: 'Title A' }) + '\n')
+
+        const snapshotMock = vi.mocked(configStore.snapshot)
+        const provider = makeProvider([fileA])
+        const indexer = new CodingCliSessionIndexer([provider], { debounceMs: 100, throttleMs: 2000 })
+
+        // Initial refresh completes at time 0
+        await indexer.refresh()
+        const callsAfterInitial = snapshotMock.mock.calls.length
+
+        // Immediately schedule another refresh (simulates file change)
+        indexer.scheduleRefresh()
+
+        // Advance past debounce (100ms) but within throttle (2000ms)
+        await vi.advanceTimersByTimeAsync(150)
+        // Should NOT have refreshed — throttled
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInitial)
+
+        // Advance to just before throttle expires (total 1900ms since refresh)
+        await vi.advanceTimersByTimeAsync(1700)
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInitial)
+
+        // Advance past throttle (total 2100ms since refresh)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInitial + 1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('applies full throttle delay when scheduleRefresh is called during in-flight refresh', async () => {
+      vi.useFakeTimers()
+      try {
+        const fileA = path.join(tempDir, 'session-a.jsonl')
+        await fsp.writeFile(fileA, JSON.stringify({ cwd: '/project/a', title: 'Title A' }) + '\n')
+
+        const snapshotMock = vi.mocked(configStore.snapshot)
+        const refreshDeferred = createDeferred<ReturnType<typeof configStore.snapshot>>()
+
+        const provider = makeProvider([fileA])
+        const indexer = new CodingCliSessionIndexer([provider], { debounceMs: 100, throttleMs: 2000 })
+
+        // t=0: Initial refresh completes, lastRefreshAt=0
+        await indexer.refresh()
+
+        // t=0: Start a slow in-flight refresh by making snapshot hang
+        snapshotMock.mockReturnValueOnce(refreshDeferred.promise)
+        const inflightPromise = indexer.refresh()
+
+        // t=0: While refresh is in-flight, schedule another refresh.
+        // BUG: scheduleRefresh sees lastRefreshAt=0, elapsed=0, sets timer for 2000ms.
+        indexer.scheduleRefresh()
+
+        // t=1500: Advance time, then complete the in-flight refresh.
+        // In-flight completes at t=1500, so lastRefreshAt=1500.
+        await vi.advanceTimersByTimeAsync(1500)
+        refreshDeferred.resolve({
+          sessionOverrides: {},
+          settings: { codingCli: { enabledProviders: ['claude'], providers: {} } },
+        })
+        await inflightPromise
+
+        const callsAfterInflight = snapshotMock.mock.calls.length
+
+        // t=2000: The buggy timer fires (set at t=0 for 2000ms).
+        // That's only 500ms after in-flight completed at t=1500 — violates 2000ms throttle.
+        // With the fix, the timer should not fire until at least t=3500 (1500 + 2000).
+        await vi.advanceTimersByTimeAsync(500)
+        // Should NOT have refreshed — only 500ms since last completed refresh
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInflight)
+
+        // t=3500: Advance past throttle from in-flight completion
+        await vi.advanceTimersByTimeAsync(1600)
+        // NOW should have refreshed
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInflight + 1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('debounce resets on repeated scheduleRefresh calls', async () => {
+      vi.useFakeTimers()
+      try {
+        const fileA = path.join(tempDir, 'session-a.jsonl')
+        await fsp.writeFile(fileA, JSON.stringify({ cwd: '/project/a', title: 'Title A' }) + '\n')
+
+        const snapshotMock = vi.mocked(configStore.snapshot)
+        const provider = makeProvider([fileA])
+        // No throttle, just debounce
+        const indexer = new CodingCliSessionIndexer([provider], { debounceMs: 500, throttleMs: 0 })
+        await indexer.refresh()
+        const callsAfterInitial = snapshotMock.mock.calls.length
+
+        // Schedule, then reschedule before debounce fires
+        indexer.scheduleRefresh()
+        await vi.advanceTimersByTimeAsync(300) // 300ms < 500ms debounce
+        indexer.scheduleRefresh() // resets debounce timer
+        await vi.advanceTimersByTimeAsync(300) // 600ms total but only 300ms since last schedule
+        // Still shouldn't have fired
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInitial)
+
+        await vi.advanceTimersByTimeAsync(250) // 550ms since last schedule > 500ms debounce
+        expect(snapshotMock).toHaveBeenCalledTimes(callsAfterInitial + 1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   it('groups worktree sessions under the parent repo', async () => {

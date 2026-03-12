@@ -15,6 +15,7 @@ export const defaultSettings: AppSettings = {
     cursorBlink: true,
     scrollback: 5000,
     theme: 'auto',
+    warnExternalLinks: true,
   },
   defaultCwd: undefined,
   logging: {
@@ -32,9 +33,15 @@ export const defaultSettings: AppSettings = {
     width: 288,
     collapsed: false,
   },
+  notifications: {
+    soundEnabled: true,
+  },
   panes: {
     defaultNewPane: 'ask' as const,
+    snapThreshold: 2,
     iconsOnTabs: true,
+    tabAttentionStyle: 'highlight' as const,
+    attentionDismiss: 'click' as const,
   },
   codingCli: {
     enabledProviders: ['claude', 'codex'],
@@ -79,6 +86,7 @@ export function mergeSettings(base: AppSettings, patch: Partial<AppSettings>): A
     logging: { ...baseLogging, ...(patch.logging || {}) },
     safety: { ...base.safety, ...(patch.safety || {}) },
     sidebar: { ...base.sidebar, ...(patch.sidebar || {}) },
+    notifications: { ...base.notifications, ...(patch.notifications || {}) },
     panes: { ...base.panes, ...(patch.panes || {}) },
     codingCli: {
       ...baseCodingCli,

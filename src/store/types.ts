@@ -88,6 +88,10 @@ export type SidebarSortMode = 'recency' | 'recency-pinned' | 'activity' | 'proje
 
 export type DefaultNewPane = 'ask' | 'shell' | 'browser' | 'editor'
 
+export type TabAttentionStyle = 'highlight' | 'pulse' | 'darken' | 'none'
+
+export type AttentionDismiss = 'click' | 'type'
+
 export type TerminalTheme =
   | 'auto'           // Follow app theme (dark/light)
   | 'dracula'
@@ -123,6 +127,7 @@ export interface AppSettings {
     cursorBlink: boolean
     scrollback: number
     theme: TerminalTheme
+    warnExternalLinks: boolean
   }
   defaultCwd?: string
   logging: {
@@ -140,9 +145,15 @@ export interface AppSettings {
     width: number // pixels, default 288 (equivalent to w-72)
     collapsed: boolean // for mobile/responsive use
   }
+  notifications: {
+    soundEnabled: boolean
+  }
   codingCli: CodingCliSettings
   panes: {
     defaultNewPane: DefaultNewPane
+    snapThreshold: number // 0-8, % of container's smallest dimension; 0 = off
     iconsOnTabs: boolean
+    tabAttentionStyle: TabAttentionStyle
+    attentionDismiss: AttentionDismiss
   }
 }

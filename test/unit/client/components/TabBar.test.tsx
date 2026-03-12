@@ -208,6 +208,22 @@ describe('TabBar', () => {
       const closeButtons = screen.getAllByTitle('Close (Shift+Click to kill)')
       expect(closeButtons).toHaveLength(2)
     })
+
+    it('renders a bottom separator line behind tabs', () => {
+      const tab = createTab({ id: 'tab-1', title: 'Terminal 1' })
+      const store = createStore({
+        tabs: [tab],
+        activeTabId: 'tab-1',
+      })
+
+      const { container } = renderWithStore(<TabBar />, store)
+      const separator = container.querySelector(
+        'div.pointer-events-none.absolute.inset-x-0.bottom-0.h-px'
+      ) as HTMLDivElement | null
+
+      expect(separator).toBeInTheDocument()
+      expect(separator?.className).toContain('bg-muted-foreground/45')
+    })
   })
 
   describe('active tab highlighting', () => {
@@ -225,12 +241,15 @@ describe('TabBar', () => {
       const activeTabElement = screen.getByText('Active Tab').closest('div[class*="group"]')
       const inactiveTabElement = screen.getByText('Inactive Tab').closest('div[class*="group"]')
 
-      // Active tab should have bg-background class (tab-like styling)
+      // Active tab should match the app background and keep an outline
       expect(activeTabElement?.className).toContain('bg-background')
       expect(activeTabElement?.className).toContain('text-foreground')
+      expect(activeTabElement?.className).toContain('border-b-background')
+      expect(activeTabElement?.className).toContain('-mb-px')
 
-      // Inactive tab should have text-muted-foreground class
-      expect(inactiveTabElement?.className).toContain('text-muted-foreground')
+      // Inactive tabs should be slightly off-background gray
+      expect(inactiveTabElement?.className).toContain('bg-muted')
+      expect(inactiveTabElement?.className).toContain('border-b')
     })
 
     it('updates active tab highlight when active tab changes', () => {
@@ -263,7 +282,7 @@ describe('TabBar', () => {
       tab1Element = screen.getByText('Tab 1').closest('div[class*="group"]')
 
       expect(tab2Element?.className).toContain('bg-background')
-      expect(tab1Element?.className).not.toContain('bg-background text-foreground')
+      expect(tab1Element?.className).toContain('bg-muted')
     })
 
     it('highlights inactive tabs that need attention', () => {

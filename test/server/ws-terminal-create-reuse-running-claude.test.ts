@@ -74,9 +74,13 @@ class FakeRegistry {
     return this.record.terminalId === terminalId ? this.record : null
   }
 
-  findRunningClaudeTerminalBySession(sessionId: string) {
-    if (sessionId === VALID_SESSION_ID) return this.record
+  findRunningTerminalBySession(mode: string, sessionId: string) {
+    if (mode === this.record.mode && sessionId === VALID_SESSION_ID) return this.record
     return undefined
+  }
+
+  findRunningClaudeTerminalBySession(sessionId: string) {
+    return this.findRunningTerminalBySession('claude', sessionId)
   }
 
   attach(terminalId: string, ws: WebSocket, opts?: { pendingSnapshot?: boolean }) {

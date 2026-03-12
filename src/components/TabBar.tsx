@@ -1,6 +1,7 @@
 import { Plus } from 'lucide-react'
 import { useAppDispatch, useAppSelector } from '@/store/hooks'
 import { addTab, closeTab, setActiveTab, updateTab, reorderTabs, clearTabRenameRequest } from '@/store/tabsSlice'
+import { clearTabAttention, clearPaneAttention } from '@/store/turnCompletionSlice'
 import { getWsClient } from '@/lib/ws-client'
 import { getTabDisplayTitle } from '@/lib/tab-title'
 import { collectTerminalIds, collectPaneContents } from '@/lib/pane-utils'
@@ -26,7 +27,7 @@ import {
   useSortable,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import type { Tab } from '@/store/types'
+import type { Tab, TabAttentionStyle } from '@/store/types'
 import type { PaneContent } from '@/store/paneTypes'
 import { ContextIds } from '@/components/context-menu/context-menu-constants'
 
@@ -40,6 +41,7 @@ interface SortableTabProps {
   renameValue: string
   paneContents?: PaneContent[]
   iconsOnTabs?: boolean
+  tabAttentionStyle?: TabAttentionStyle
   onRenameChange: (value: string) => void
   onRenameBlur: () => void
   onRenameKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
@@ -58,6 +60,7 @@ function SortableTab({
   renameValue,
   paneContents,
   iconsOnTabs,
+  tabAttentionStyle,
   onRenameChange,
   onRenameBlur,
   onRenameKeyDown,
@@ -95,6 +98,7 @@ function SortableTab({
         renameValue={renameValue}
         paneContents={paneContents}
         iconsOnTabs={iconsOnTabs}
+        tabAttentionStyle={tabAttentionStyle}
         onRenameChange={onRenameChange}
         onRenameBlur={onRenameBlur}
         onRenameKeyDown={onRenameKeyDown}
@@ -120,7 +124,11 @@ export default function TabBar() {
   const renameRequestTabId = tabsState?.renameRequestTabId ?? null
   const paneLayouts = useAppSelector((s) => s.panes?.layouts) ?? EMPTY_LAYOUTS
   const attentionByTab = useAppSelector((s) => s.turnCompletion?.attentionByTab) ?? EMPTY_ATTENTION
+  const attentionByPane = useAppSelector((s) => s.turnCompletion?.attentionByPane) ?? EMPTY_ATTENTION
+  const activePaneMap = useAppSelector((s) => s.panes?.activePane)
+  const attentionDismiss = useAppSelector((s) => s.settings?.settings?.panes?.attentionDismiss ?? 'click')
   const iconsOnTabs = useAppSelector((s) => s.settings?.settings?.panes?.iconsOnTabs ?? true)
+  const tabAttentionStyle = useAppSelector((s) => s.settings?.settings?.panes?.tabAttentionStyle ?? 'highlight')
 
   const ws = useMemo(() => getWsClient(), [])
 
@@ -229,7 +237,11 @@ export default function TabBar() {
   if (tabs.length === 0) return null
 
   return (
-    <div className="h-10 flex items-end px-2 bg-card" data-context={ContextIds.Global}>
+    <div className="relative z-20 h-10 flex items-end px-2 bg-background" data-context={ContextIds.Global}>
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-muted-foreground/45"
+        aria-hidden="true"
+      />
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
@@ -240,7 +252,7 @@ export default function TabBar() {
           items={tabs.map((t: Tab) => t.id)}
           strategy={horizontalListSortingStrategy}
         >
-          <div className="flex items-end gap-0.5 overflow-x-auto flex-1">
+          <div className="relative z-10 flex items-end gap-0.5 overflow-x-auto flex-1">
             {tabs.map((tab: Tab) => (
               <SortableTab
                 key={tab.id}
@@ -253,6 +265,7 @@ export default function TabBar() {
                 renameValue={renameValue}
                 paneContents={getPaneContents(tab)}
                 iconsOnTabs={iconsOnTabs}
+                tabAttentionStyle={tabAttentionStyle}
                 onRenameChange={setRenameValue}
                 onRenameBlur={() => {
                   dispatch(
@@ -291,7 +304,16 @@ export default function TabBar() {
                   }
                   dispatch(closeTab(tab.id))
                 }}
-                onClick={() => dispatch(setActiveTab(tab.id))}
+                onClick={() => {
+                  if (attentionDismiss === 'click' && attentionByTab[tab.id]) {
+                    dispatch(clearTabAttention({ tabId: tab.id }))
+                    const activePaneId = activePaneMap?.[tab.id]
+                    if (activePaneId && attentionByPane[activePaneId]) {
+                      dispatch(clearPaneAttention({ paneId: activePaneId }))
+                    }
+                  }
+                  dispatch(setActiveTab(tab.id))
+                }}
                 onDoubleClick={() => {
                   setRenamingId(tab.id)
                   setRenameValue(getDisplayTitle(tab))
@@ -329,6 +351,7 @@ export default function TabBar() {
                 renameValue=""
                 paneContents={getPaneContents(activeTab)}
                 iconsOnTabs={iconsOnTabs}
+                tabAttentionStyle={tabAttentionStyle}
                 onRenameChange={() => {}}
                 onRenameBlur={() => {}}
                 onRenameKeyDown={() => {}}

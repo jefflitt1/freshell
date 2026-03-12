@@ -32,6 +32,7 @@ describe('settingsSlice', () => {
         cursorBlink: true,
         scrollback: 5000,
         theme: 'auto',
+        warnExternalLinks: true,
       })
       expect(state.settings.defaultCwd).toBeUndefined()
       expect(state.settings.safety).toEqual({
@@ -48,7 +49,13 @@ describe('settingsSlice', () => {
       })
       expect(state.settings.panes).toEqual({
         defaultNewPane: 'ask',
+        snapThreshold: 2,
         iconsOnTabs: true,
+        tabAttentionStyle: 'highlight',
+        attentionDismiss: 'click',
+      })
+      expect(state.settings.notifications).toEqual({
+        soundEnabled: true,
       })
       expect(state.settings.codingCli).toEqual({
         enabledProviders: ['claude', 'codex'],
@@ -91,7 +98,8 @@ describe('settingsSlice', () => {
           lineHeight: 1.4,
           cursorBlink: false,
           scrollback: 10000,
-          theme: 'light',
+          theme: 'one-light',
+          warnExternalLinks: true,
         },
         defaultCwd: '/home/user',
         safety: {
@@ -106,6 +114,9 @@ describe('settingsSlice', () => {
           width: 320,
           collapsed: false,
         },
+        notifications: {
+          soundEnabled: false,
+        },
         codingCli: {
           enabledProviders: ['codex'],
           providers: {
@@ -117,7 +128,10 @@ describe('settingsSlice', () => {
         },
         panes: {
           defaultNewPane: 'shell',
+          snapThreshold: 2,
           iconsOnTabs: true,
+          tabAttentionStyle: 'highlight',
+          attentionDismiss: 'click' as const,
         },
       }
 
@@ -437,6 +451,35 @@ describe('settingsSlice', () => {
       expect(state.settings.panes.iconsOnTabs).toBe(false)
       expect(state.settings.panes.defaultNewPane).toBe('ask')
     })
+  })
+})
+
+describe('mergeSettings – panes.snapThreshold', () => {
+  it('merges panes.snapThreshold without clobbering defaultNewPane', () => {
+    const base = { ...defaultSettings }
+    const patch = { panes: { snapThreshold: 6 } }
+    const result = mergeSettings(base, patch as any)
+    expect(result.panes.snapThreshold).toBe(6)
+    expect(result.panes.defaultNewPane).toBe('ask') // preserved
+  })
+
+  it('defaults panes.snapThreshold to 2', () => {
+    expect(defaultSettings.panes.snapThreshold).toBe(2)
+  })
+
+  it('preserves snapThreshold when patching defaultNewPane', () => {
+    const base = { ...defaultSettings, panes: { ...defaultSettings.panes, snapThreshold: 7 } }
+    const patch = { panes: { defaultNewPane: 'shell' as const } }
+    const result = mergeSettings(base, patch as any)
+    expect(result.panes.defaultNewPane).toBe('shell')
+    expect(result.panes.snapThreshold).toBe(7)
+  })
+
+  it('allows snapThreshold to be set to 0 (off)', () => {
+    const base = { ...defaultSettings }
+    const patch = { panes: { snapThreshold: 0 } }
+    const result = mergeSettings(base, patch as any)
+    expect(result.panes.snapThreshold).toBe(0)
   })
 })
 
