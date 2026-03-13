@@ -34,6 +34,7 @@ export interface Tab {
   createdAt: number
   titleSetByUser?: boolean     // If true, don't auto-update title
   lastInputAt?: number
+  skipPicker?: boolean         // If true, bypass the new-tab picker and launch a terminal directly
 }
 
 export interface BackgroundTerminal {

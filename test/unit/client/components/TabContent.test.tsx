@@ -28,6 +28,7 @@ interface TabConfig {
   terminalId?: string
   codingCliSessionId?: string
   resumeSessionId?: string
+  skipPicker?: boolean
 }
 
 interface StoreOptions {
@@ -58,6 +59,7 @@ function createStore(tabs: TabConfig[], options: StoreOptions = {}) {
           terminalId: t.terminalId,
           codingCliSessionId: t.codingCliSessionId,
           resumeSessionId: t.resumeSessionId,
+          skipPicker: t.skipPicker,
           createRequestId: 'req-1',
         })),
         activeTabId: tabs[0]?.id,
@@ -116,6 +118,28 @@ describe('TabContent', () => {
         expect.objectContaining({
           defaultContent: expect.objectContaining({
             kind: 'picker',
+          }),
+        }),
+        expect.anything()
+      )
+    })
+
+    it('bypasses picker and shows terminal when skipPicker is true, even if defaultNewPane is ask', () => {
+      const store = createStore(
+        [{ id: 'tab-1', mode: 'shell', skipPicker: true }],
+        { defaultNewPane: 'ask' }
+      )
+
+      render(
+        <Provider store={store}>
+          <TabContent tabId="tab-1" />
+        </Provider>
+      )
+
+      expect(mockPaneLayout).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultContent: expect.objectContaining({
+            kind: 'terminal',
           }),
         }),
         expect.anything()

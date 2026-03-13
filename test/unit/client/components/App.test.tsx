@@ -1005,6 +1005,7 @@ describe('App Component - ?new=true external launcher', () => {
 
     expect(store.getState().tabs.tabs).toHaveLength(2)
     expect(store.getState().tabs.tabs[1].mode).toBe('shell')
+    expect(store.getState().tabs.tabs[1].skipPicker).toBe(true)
   })
 
   it('cleans ?new=true from the URL after creating the tab', () => {

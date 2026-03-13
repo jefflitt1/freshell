@@ -85,6 +85,7 @@ type AddTabPayload = {
   resumeSessionId?: string
   forceNew?: boolean
   createRequestId?: string
+  skipPicker?: boolean
 }
 
 export const tabsSlice = createSlice({
@@ -116,6 +117,7 @@ export const tabsSlice = createSlice({
         resumeSessionId: payload.resumeSessionId,
         createdAt: Date.now(),
         lastInputAt: undefined,
+        skipPicker: payload.skipPicker,
       }
       state.tabs.push(tab)
       state.activeTabId = id

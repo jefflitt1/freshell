@@ -413,7 +413,7 @@ export default function App() {
     const params = new URLSearchParams(window.location.search)
     if (params.get('new') !== 'true') return
     autoNewTabFiredRef.current = true
-    dispatch(addTab({ mode: 'shell' }))
+    dispatch(addTab({ mode: 'shell', skipPicker: true }))
     const cleaned = new URL(window.location.href)
     cleaned.searchParams.delete('new')
     window.history.replaceState({}, '', cleaned.toString())

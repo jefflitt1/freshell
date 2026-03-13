@@ -24,7 +24,7 @@ export default function TabContent({ tabId, hidden }: TabContentProps) {
 
   // If tab already has a terminalId (e.g., restored from persistence), use that
   // Or if the tab is claude/codex mode, or has a resumeSessionId, force terminal
-  const forceTerminal = tab.terminalId || tab.mode !== 'shell' || tab.resumeSessionId
+  const forceTerminal = tab.terminalId || tab.mode !== 'shell' || tab.resumeSessionId || tab.skipPicker
 
   if (forceTerminal) {
     defaultContent = {
