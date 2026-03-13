@@ -50,6 +50,7 @@ function loadInitialTabsState(): TabsState {
         mode: t.mode || 'shell',
         shell: t.shell || 'system',
         lastInputAt: t.lastInputAt,
+        skipPicker: undefined, // one-shot signal — never restore from localStorage
       }
     })
     const desired = tabsState.activeTabId
@@ -165,6 +166,7 @@ export const tabsSlice = createSlice({
           status: t.status || 'creating',
           mode: t.mode || 'shell',
           shell: t.shell || 'system',
+          skipPicker: undefined, // one-shot signal — never restore from localStorage
         }
       })
       const desired = action.payload.activeTabId
